@@ -6,6 +6,8 @@ import FileIO 1.0
 // (list on the left, live preview on the right) and the same joystick use.
 //
 // Joystick on the dial:  DOWN = next mode (Normal > Sport > Track), UP = settings
+// Steering column button (firmware 5.93+): a short press is sent to the dash as
+// DOWN, so it also steps the mode; hold it to switch screens.
 // In the settings:       LEFT/RIGHT move, UP/DOWN change (hold to repeat)
 // The mode is saved, so the cluster comes back in the last mode.
 //
@@ -13,7 +15,7 @@ import FileIO 1.0
 // lines (hand-editable, any order; missing keys use the default, lines
 // starting with # are ignored):
 //   mode=0            0 Normal, 1 Sport, 2 Track
-//   modeButton=1      1 = DOWN on the dial changes the mode
+//   modeButton=1      1 = DOWN / column button changes the mode
 //   speedUnits=0      0 km/h, 1 mph
 //   speedMax=300      top of the speed scale
 //   revMax=8000       top of the rev scale (rpm)
@@ -101,7 +103,7 @@ Item {
     property var items: [
         {group:"",            label:"Save & exit",  type:"act", act:"save", help:"Save the settings and go back to the dial."},
         {group:"Mode",        label:"Mode",         key:"drivemode", type:"opt", opts:[[0,"Normal"],[1,"Sport"],[2,"Track"]], help:"Normal, Sport or Track. The preview shows the change."},
-        {group:"Mode",        label:"DOWN changes mode", key:"modebutton", type:"opt", opts:[[1,"On"],[0,"Off"]], help:"On: pressing DOWN on the dial steps Normal > Sport > Track."},
+        {group:"Mode",        label:"DOWN changes mode", key:"modebutton", type:"opt", opts:[[1,"On"],[0,"Off"]], help:"On: DOWN on the dial, or a short press of the column button (firmware 5.93+), steps Normal > Sport > Track."},
         {group:"Speed",       label:"Units",        key:"speedunits", type:"opt", opts:[[0,"km/h"],[1,"mph"]], help:"Units for the speedometer."},
         {group:"Speed",       label:"Scale top",    key:"speedmax", type:"num", step:30, min:120, max:420, dec:0, unit:function(){return root.speedunits===1?" mph":" km/h"}, help:"Highest number on the speedometer scale."},
         {group:"Engine",      label:"Rev scale",    key:"revmax",   type:"num", step:1000, min:6000, max:12000, dec:0, unit:" rpm", help:"Highest number on the rev counter."},
@@ -173,7 +175,13 @@ Item {
     }
 
     // DOWN on the dial: next mode, saved straight away
+    // one step per press: the column button and the polled/signalled D-pad bits
+    // can report the same press twice, so anything within 250 ms is ignored
+    property double lastModeStep: 0
     function nextMode(){
+        var now=Date.now()
+        if(now-lastModeStep<250) return
+        lastModeStep=now
         drivemode=(drivemode+1)%3
         save_settings()
     }
@@ -259,6 +267,30 @@ Item {
         source: "/opt/IC7/screen_configs/missions_config.txt"
         onError: console.log(msg)
     }
+    // Firmware version (5.5+ writes it to /opt/IC7/version.txt). Only 5.93+ sends
+    // the column button's short press to the dash, so the trip bit is only used
+    // as DOWN there. Missing / unreadable / unparseable file = older firmware:
+    // the trip bit is ignored and the button just changes screens as before.
+    FileIO {
+        id: version_file
+        source: "/opt/IC7/version.txt"
+        onError: {}                      // a missing file is normal on old firmware
+    }
+    property real fwTripMin: 5.93        // first firmware that sends the short press
+    property bool fwTripIsDown: false
+    function readFirmwareVersion(){
+        var s=""
+        try {
+            version_file.openforreading()
+            s=version_file.readopenfile(0)
+            version_file.close()
+        } catch (e) { s="" }
+        s=(s===undefined || s===null) ? "" : String(s)
+        // compared as a decimal number: "5.93", "V5.93", "5.95" -> 5.93+
+        var m=s.match(/\d+(\.\d+)?/)
+        var v=m ? parseFloat(m[0]) : NaN
+        fwTripIsDown = !isNaN(v) && v>=root.fwTripMin
+    }
     // [key in the file, property]; the order is also the old one-number-per-line order
     property var cfgKeys: [
         ["mode",          "drivemode"],
@@ -333,6 +365,7 @@ Item {
     }
     Component.onCompleted: {
         readDistances()
+        readFirmwareVersion()  // before any button is read
         readConfig()           // missing file or keys -> defaults
         applyConfig()
         if(!cfgKeyValue) save_settings()   // first run, or migrate an old numbers-only file
@@ -341,6 +374,10 @@ Item {
         // bar over the dash. Same call as GTDash; guarded because the desktop
         // simulator doesn't have the property.
         if (root.d) { try { root.d.DISABLE_WARNING_OVERLAY = "YES_WARNINGS_HANDLED_LOCALLY"; } catch (e) {} }
+        // Firmware 5.93+: a short press of the steering column button is sent to
+        // the dash as a DOWN press (= next mode, see onDecreamentChanged) and only
+        // a long press switches screens. Older firmware just ignores this.
+        if (root.d) { try { root.d.SCREEN_SWITCH_MODE = "LONG_PRESS_TO_SWITCH"; } catch (e) {} }
     }
 
     ///////////////////////////////
@@ -356,8 +393,18 @@ Item {
         onTriggered: { if(root.d){ root.inputs=root.d.inputsdata; root.udp_message=root.d.udp_packetdata
                                    if(++root.pollCount%10===0) root.readDistances() } }   // ODO/trip every 0.5 s
     }
+    // Also take every change the firmware does signal straight away, so a short
+    // emulated press (column button) can't fall between two 50 ms polls.
+    Connections {
+        target: root.d
+        ignoreUnknownSignals: true
+        onInputsdataChanged: root.inputs=root.d.inputsdata
+        onUdp_packetdataChanged: root.udp_message=root.d.udp_packetdata
+    }
     property bool up_joystick:    inputs&0x20 || root.udp_up
-    property bool down_joystick:  inputs&0x2000 || root.udp_down
+    // the trip button (inputsdata 0x1000, where the column button's short press
+    // lands) works as DOWN too, like LapTimer -- but only on firmware 5.93+
+    property bool down_joystick:  inputs&0x2000 || (fwTripIsDown && (inputs&0x1000)) || root.udp_down
     property bool left_joystick:  inputs&0x20000000 || root.udp_left
     property bool right_joystick: inputs&0x40000000 || root.udp_right
 
