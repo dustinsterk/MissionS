@@ -545,12 +545,16 @@ Item {
     // ---- bottom line ----
     Text {
         x: 18; y: 448
-        text: "ODO " + Math.floor(cl.odometer)   // whole units, never rounded up (like the other GARW dashes)
+        // whole units, never rounded up (like the other GARW dashes); the tiny
+        // epsilon only stops float noise (e.g. 12345.9999999) from losing a unit
+        text: "ODO " + Math.floor(cl.odometer + 1e-6)
         color: "#8c939c"; font.family: labfont.name; font.pixelSize: 18
     }
     Text {
         anchors.right: parent.right; anchors.rightMargin: 18; y: 448
-        text: "TRIP " + (cl.trip/10).toFixed(1)
+        // truncated to 0.1, never rounded up: toFixed() rounds to nearest, which
+        // showed up to 0.05 too much in mph (raw x 0.621371 is never a round number)
+        text: "TRIP " + (Math.floor(cl.trip + 1e-6)/10).toFixed(1)
         color: "#8c939c"; font.family: labfont.name; font.pixelSize: 18
     }
 }
