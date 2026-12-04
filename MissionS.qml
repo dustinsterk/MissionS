@@ -52,18 +52,10 @@ Item {
     FuelFilter { id: fuelFilter; raw: root.fuelRaw; damp: root.fueldamp }
     readonly property real fuelLevel: fuelFilter.level
     property int  gearpos: rpmtest.geardata
-    // ODO / trip: read by polling (see the input poll below) instead of a
-    // plain binding. On the unit the odometer can be loaded/updated without a
-    // change signal, which left the binding stuck on its first value (0) --
-    // other GARW dashes only refreshed it as a side effect of other bindings.
-    // Number() also copes with the value arriving as text.
-    property real odometerRaw: 0
-    property real tripRaw: 0
-    function readDistances(){
-        if(!root.d) return
-        var o=Number(root.d.odometer0data);    if(!isNaN(o) && o!==odometerRaw) odometerRaw=o
-        var t=Number(root.d.tripmileage0data); if(!isNaN(t) && t!==tripRaw) tripRaw=t
-    }
+    // ODO / trip: plain bindings, like GTDash / DDU / LFA (the firmware signals
+    // these, so no polling). Number() also copes with the value arriving as text.
+    property real odometerRaw: d ? (Number(d.odometer0data) || 0) : 0
+    property real tripRaw: d ? (Number(d.tripmileage0data) || 0) : 0
 
     // ---- settings ----
     property int  drivemode: 0
@@ -364,7 +356,6 @@ Item {
         cfgKeyValue=true
     }
     Component.onCompleted: {
-        readDistances()
         readFirmwareVersion()  // before any button is read
         readConfig()           // missing file or keys -> defaults
         applyConfig()
@@ -384,14 +375,12 @@ Item {
     // joystick (same bits as RaceX)
     ///////////////////////////////
     property int inputs: d ? d.inputsdata : 0
-    property int pollCount: 0
     // Some IC7 backends update inputsdata without a change signal (see the
     // GTDash notes), so also poll it every 50 ms. The D-pad handlers below are
     // edge-triggered on the derived bools, so polling never double-acts.
     Timer {
         interval: 50; repeat: true; running: true
-        onTriggered: { if(root.d){ root.inputs=root.d.inputsdata; root.udp_message=root.d.udp_packetdata
-                                   if(++root.pollCount%10===0) root.readDistances() } }   // ODO/trip every 0.5 s
+        onTriggered: { if(root.d){ root.inputs=root.d.inputsdata; root.udp_message=root.d.udp_packetdata } }
     }
     // Also take every change the firmware does signal straight away, so a short
     // emulated press (column button) can't fall between two 50 ms polls.
